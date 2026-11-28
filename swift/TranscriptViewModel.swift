@@ -94,6 +94,10 @@ final class TranscriptViewModel {
     private(set) var memoryActive = false
     private(set) var memoryPartial = ""
     private(set) var memorySave: MemorySaveState = .none
+    /// The raw transcript of the last failed memory recording — the bar's «تلاش دوباره»
+    /// re-merges it (memory_retry). Session-scope: gone on relaunch (the raw survives in
+    /// memory_log.jsonl).
+    private(set) var memoryRetryText: String?
     // The memory window's chat with the AI ("memory_chat" → "memory_chat_result").
     private(set) var chatTurns: [ChatTurn] = []
     private(set) var chatPending = false
@@ -132,11 +136,8 @@ final class TranscriptViewModel {
     private var finalRaw: String?  // asr_final's raw text, saved to history once its clean resolves
     private var hotkey: HotkeyCenter?
     private var spaceMonitor: Any?
-    private var pasteTask: Task<Void, Never>?
     /// Watches the memory folder so a merge lands in the panel/menu bar without a refresh.
     private var memoryWatch: DispatchSourceFileSystemObject?
-    /// The app that was frontmost when ⌥Space started the recording; the result pastes back into it.
-    private var pasteTarget: NSRunningApplication?
 
     func appStart() {
         guard !started else { return }
@@ -160,7 +161,7 @@ final class TranscriptViewModel {
             MainActor.assumeIsolated { self?.shutdown() }
         }
         hotkey = HotkeyCenter()
-        hotkey?.onToggle = { [weak self] in Task { @MainActor in self?.hotkeyToggleRecord() } }
+        hotkey?.onToggle = { [weak self] in Task { @MainActor in self?.toggleRecord() } }
         hotkey?.start()
         // Space toggles Record — claimed only on the clipboard tab with nothing else in
         // focus: a text view first responder (search field, memory chat) keeps its spaces.
@@ -180,26 +181,6 @@ final class TranscriptViewModel {
         sidecar.start()
         socket.connect()
         reloadMemory()
-    }
-
-    /// Record/Stop button or Space, inside the window: the result stays a card, nothing is pasted.
-    func uiToggleRecord() {
-        pasteTarget = nil
-        toggleRecord()
-    }
-
-    /// ⌥Space from any app: remember where the result should paste back when it's done.
-    func hotkeyToggleRecord() {
-        guard !memoryActive else { return }  // the memory window's recorder owns the mic
-        if phase == .recording {
-            toggleRecord()
-        } else if phase == .ready {
-            if let app = NSWorkspace.shared.frontmostApplication,
-               app.bundleIdentifier != Bundle.main.bundleIdentifier {
-                pasteTarget = app
-            }
-            toggleRecord()
-        }
     }
 
     /// Record/Stop for the main window's cards flow (the memory window has its own
@@ -238,7 +219,7 @@ final class TranscriptViewModel {
         sidecar.start()
     }
 
-    /// Surface a non-server failure (login toggle, paste, an action) in the window's error line.
+    /// Surface a non-server failure (login toggle, an action) in the window's error line.
     func reportError(_ message: String) {
         lastError = message
     }
@@ -285,19 +266,23 @@ final class TranscriptViewModel {
         lastError = ""
         memoryPartial = ""
         memorySave = .none
+        memoryRetryText = nil  // a new recording replaces the old failed one
         socket.send(["v": 1, "type": "control", "action": "start",
                      "sample_rate": mic.sampleRate, "mode": "memory"])
         memoryActive = true
     }
 
-    /// The bar's save state is transient feedback («حفظ شد» lingers ~4 s, then clears).
+    /// The bar's save state: saved/unchanged are transient feedback (linger ~4 s, then
+    /// clear); failed STICKS — its «تلاش دوباره» must stay clickable until a retry or a
+    /// new recording resolves it.
     private var memorySaveClearTask: Task<Void, Never>?
 
     private func scheduleMemorySaveClear() {
         memorySaveClearTask?.cancel()
         memorySaveClearTask = Task { [weak self] in
             try? await Task.sleep(for: .seconds(4))
-            guard let self, !Task.isCancelled, self.memorySave != .saving else { return }
+            guard let self, !Task.isCancelled,
+                  self.memorySave == .saved || self.memorySave == .unchanged else { return }
             self.memorySave = .none
         }
     }
@@ -321,6 +306,17 @@ final class TranscriptViewModel {
         retryingIds.insert(id)
         socket.send(["v": 1, "type": "retry", "id": id.uuidString, "text": raw,
                      "mode": cards[idx].mode ?? "message"])
+    }
+
+    /// The bar's «تلاش دوباره» on a failed memory recording: re-run the message pass +
+    /// merge on that recording's raw text (server's memory_retry → same memory_saved
+    /// outcome). The bar waits on «در حال ذخیره…» like a fresh recording; the clipboard
+    /// stays untouched.
+    func retryMemory() {
+        guard phase == .ready, !memoryActive,
+              let text = memoryRetryText, !text.isEmpty else { return }
+        memorySave = .saving
+        socket.send(["v": 1, "type": "memory_retry", "text": text])
     }
 
     /// One message to the memory window's AI chat: the recent thread rides along (last 8
@@ -432,7 +428,6 @@ final class TranscriptViewModel {
                 finishCard(raw: raw, clean: cards.last?.text.isEmpty == false ? cards.last?.text : nil)
             } else {
                 updateLastCard { $0.isFinal = true }
-                maybePaste()
             }
             phase = .ready
         case "cleaned":
@@ -469,14 +464,18 @@ final class TranscriptViewModel {
         case "memory_saved":
             // the merge outcome for the «افزودن به حافظه» bar (no card anymore; old
             // history lines still show the card chip via loadHistory). unchanged = the
-            // model judged the file already covers the speech; failed = nothing landed.
+            // model judged the file already covers the speech; failed = nothing landed
+            // and the retry text stays for the bar's «تلاش دوباره».
             if message["failed"] as? Bool == true {
-                memorySave = .failed
-            } else if message["unchanged"] as? Bool == true {
-                memorySave = .unchanged
+                memorySave = .failed  // sticky: scheduleMemorySaveClear only clears saved/unchanged
             } else {
-                memorySave = .saved
-                reloadMemory()  // the panel and menu bar show the new content right away
+                memoryRetryText = nil
+                if message["unchanged"] as? Bool == true {
+                    memorySave = .unchanged
+                } else {
+                    memorySave = .saved
+                    reloadMemory()  // the panel and menu bar show the new content right away
+                }
             }
             scheduleMemorySaveClear()
         case "memory_chat_result":
@@ -492,11 +491,14 @@ final class TranscriptViewModel {
         case "asr_final":
             if memoryActive {
                 // the memory recorder's terminator: the merge follows, the bar shows
-                // «در حال ذخیره…»; no card, no history, main phase untouched
+                // «در حال ذخیره…»; no card, no history, main phase untouched. The raw
+                // stays for a potential «تلاش دوباره» if the merge fails.
                 memoryActive = false
                 memoryPartial = ""
                 mic.stop()  // the server can end a recording itself (idle timeout)
-                memorySave = (message["text"] as? String ?? "").isEmpty ? .none : .saving
+                let raw = message["text"] as? String ?? ""
+                memoryRetryText = raw.isEmpty ? nil : raw
+                memorySave = raw.isEmpty ? .none : .saving
                 return
             }
             // terminator: the one clean (clean_all, or clean_state off) may still arrive
@@ -506,7 +508,6 @@ final class TranscriptViewModel {
             if dropDeletedRecording() { return }
             if let last = cards.last, !last.isFinal, last.text.isEmpty, finalRaw?.isEmpty != false {
                 cards.removeLast()  // nothing was said: no blank card, no history entry
-                pasteTarget = nil  // …and nowhere to paste
                 phase = .ready
             } else if let raw = finalRaw {
                 updateLastCard { $0.raw = raw }  // stays .finalizing until the clean resolves
@@ -515,7 +516,6 @@ final class TranscriptViewModel {
             lastError = message["message"] as? String ?? "Unknown error"
             partial = ""
             mic.stop()
-            pasteTarget = nil
             if memoryActive {
                 memoryActive = false
                 memoryPartial = ""
@@ -537,7 +537,6 @@ final class TranscriptViewModel {
     private func dropDeletedRecording() -> Bool {
         guard let last = cards.last, !last.isFinal else {
             finalRaw = nil
-            pasteTarget = nil
             phase = .ready
             return true
         }
@@ -545,8 +544,8 @@ final class TranscriptViewModel {
     }
 
     /// One place where a main-flow recording resolves: paragraph the display text, save
-    /// history, copy, and paste back if the recording came from the hotkey. Memory
-    /// recordings never reach here — their product is the memory file, not a card.
+    /// history, copy. Memory recordings never reach here — their product is the memory
+    /// file, not a card.
     private func finishCard(raw: String, clean: String?) {
         let text = paragraphs(clean ?? raw)
         updateLastCard { $0.text = text; $0.raw = raw; $0.isFinal = true }
@@ -554,20 +553,6 @@ final class TranscriptViewModel {
         copyToPasteboard(text)
         CopyHud.show(text: text, failed: cleanFailed)
         cleanFailed = false
-        maybePaste()
-    }
-
-    /// A hotkey recording pastes itself into the app that was frontmost when ⌥Space fired.
-    private func maybePaste() {
-        guard let target = pasteTarget else { return }
-        pasteTarget = nil
-        pasteTask?.cancel()
-        pasteTask = Task { [weak self] in
-            try? await Task.sleep(for: .seconds(0.4))  // let the final clipboard write land first
-            guard !Task.isCancelled else { return }
-            let error = await Task.detached { HotkeyCenter.paste(into: target) }.value
-            if let error { self?.lastError = error }
-        }
     }
 
     private func updateLastCard(_ mutate: (inout Card) -> Void) {

@@ -2,7 +2,7 @@ import AVFoundation
 import ApplicationServices
 import SwiftUI
 
-/// The three macOS permissions tuti lives on. All asked together on the first launch instead
+/// The two macOS permissions tuti lives on. All asked together on the first launch instead
 /// of each at first use; the panel reopens from the menu bar to repair a deny.
 @Observable
 final class PermissionsModel {
@@ -10,7 +10,6 @@ final class PermissionsModel {
     private static let remindersKey = "remindersGranted"  // automation TCC has no read API
 
     private(set) var micStatus: AVAuthorizationStatus = .notDetermined
-    private(set) var axTrusted = false
     private(set) var remindersGranted: Bool
     private(set) var probing = false
 
@@ -21,8 +20,7 @@ final class PermissionsModel {
         refresh()
     }
 
-    /// First launch: fire every ask once (mic prompt + Reminders probe). True = open the panel —
-    /// its Accessibility row is the guide for the one thing macOS only grants manually.
+    /// First launch: fire every ask once (mic prompt + Reminders probe).
     func firstLaunchCheck() -> Bool {
         let d = UserDefaults.standard
         guard !d.bool(forKey: Self.askedKey) else { return false }
@@ -58,7 +56,6 @@ final class PermissionsModel {
 
     func refresh() {
         micStatus = AVCaptureDevice.authorizationStatus(for: .audio)
-        axTrusted = AXIsProcessTrusted()
     }
 
     /// Opens a Privacy & Security pane (Privacy_Microphone / Privacy_Accessibility /
@@ -91,10 +88,6 @@ struct PermissionsView: View {
                     default: paneButton("Privacy_Microphone")  // denied: only Settings undoes it
                     }
                 }
-                permCard(icon: "hand.raised.fill", name: "دسترسی‌پذیری", why: "paste با ⌥Space در بقیهٔ اپ‌ها",
-                         ok: perms.axTrusted) {
-                    if perms.axTrusted { grantedBadge } else { paneButton("Privacy_Accessibility") }
-                }
                 permCard(icon: "bell.fill", name: "یادآورها", why: "فرمان‌های صوتی", ok: perms.remindersGranted) {
                     if perms.remindersGranted {
                         grantedBadge
@@ -107,10 +100,6 @@ struct PermissionsView: View {
                         }
                     }
                 }
-                Text("دسترسی‌پذیری فقط با تیک دستی در تنظیمات سیستم داده می‌شود؛ بعد از تیک، همین پنجره سبز می‌شود.")
-                    .font(.caption).foregroundStyle(.secondary)
-                    .padding(.bottom, 4)
-
                 sectionLabel("ویرایش متن (LLM)")
                 card {
                     VStack(alignment: .leading, spacing: 10) {
@@ -132,7 +121,7 @@ struct PermissionsView: View {
                         infoRow("مدل", model.llmModel.isEmpty ? "در انتظار سرور…" : model.llmModel)
                         infoRow("سرور", model.llmBaseURL.isEmpty ? "—" : model.llmBaseURL)
                         if !model.llmClean {
-                            Text("خاموش: متن خامِ گفتار ضبط و paste می‌شود.").font(.caption)
+                            Text("خاموش: متن خامِ گفتار ضبط و کپی می‌شود.").font(.caption)
                                 .foregroundStyle(.secondary)
                         }
                     }
@@ -144,12 +133,6 @@ struct PermissionsView: View {
         .frame(minWidth: 440, minHeight: 360)
         .environment(\.layoutDirection, .rightToLeft)
         .onAppear { perms.refresh() }
-        .task {  // the Accessibility tick lands in System Settings: catch it while we are open
-            while !Task.isCancelled {
-                try? await Task.sleep(for: .seconds(2))
-                perms.refresh()
-            }
-        }
     }
 
     private func sectionLabel(_ text: String) -> some View {

@@ -12,9 +12,11 @@ Protocol v1 -- JSON text frames (real unicode), binary audio frames:
                   as one clean, flowing message (prompts/message.md: light summary + smooth
                   + reorder) instead of a plain clean (prompts/clean.md); absent = clean.
                   "mode":"memory" — the «حافظه» window's recorder («افزودن به حافظه»): NO
-                  clean, NO intent; after asr_final the transcript merges straight into
-                  MEMORY_PATH (clean_state off comes first; the app shows this recording's
-                  state in the memory window's bar — no card in the main window at all).
+                  intent, no card; after asr_final the transcript passes the message prompt
+                  first (the glossary fixes ASR spellings; the cleaned text is never emitted)
+                  and then merges into MEMORY_PATH (clean_state off comes first; the app shows
+                  this recording's state in the memory window's bar; a failed clean falls back
+                  to the raw text).
                   Read once, at start.
                   binary: float32 mono PCM at that sample rate (resampled here)
                   {"v":1,"type":"control","action":"stop"}
@@ -61,6 +63,10 @@ Protocol v1 -- JSON text frames (real unicode), binary audio frames:
                                                                "unchanged":true = the model judged
                                                                the file already covers it,
                                                                "failed":true = the merge failed
+                  {"v":1,"type":"memory_retry","text":"<raw>"} the bar's «تلاش دوباره» on a
+                                                               failed memory recording: re-run the
+                                                               message pass + merge on its raw
+                                                               text (same memory_saved outcome)
                   {"v":1,"type":"memory_chat","text":"<msg>",
                    "turns":[{"who":"me"|"ai","text":"..."}]}
                                                                the «حافظه» window's chat: recent
@@ -207,6 +213,49 @@ class TranscriptStreamer(BaseStreamer):
         pass  # LiveSession sends asr_final or error itself once generate() is done
 
 
+def _memory_record(emit, raw: str) -> None:
+    """One memory recording's transcript, start to finish: the message prompt first (its
+    glossary fixes the ASR spellings; the cleaned text is never emitted, it only feeds the
+    merge), then the merge into MEMORY_PATH. A failed clean merges the raw text — the
+    merge never skips because of it. Shared by the session's memory branch AND the bar's
+    «تلاش دوباره» (memory_retry); callers run it off the receive loop."""
+    cleaned, usage = llm_clean.message(raw)
+    _add_tokens(emit, usage)
+    _merge_memory(emit, raw, cleaned or raw)
+
+
+def _merge_memory(emit, raw: str, text: str) -> None:
+    """Merge a memory transcript into MEMORY_PATH (prompts/memory.md returns the whole
+    rewritten file); raw is what the usage log records. The bar's «حفظ شد» goes out only
+    AFTER the file is safely on disk; a failure or a no-change merge emits its own state
+    instead — there is no card anymore to stay silently unchanged. The lock serializes
+    merges: two memory recordings in a row would otherwise race on the same file and
+    silently drop one merge."""
+    with MEMORY_LOCK:
+        current = _read_memory()
+        if current is None:
+            _mlog("record", raw=raw, outcome="failed", tokens=[0, 0])
+            emit("memory_saved", "", {"failed": True})
+            return
+        merged, usage = llm_clean.memory(current, text)
+        _add_tokens(emit, usage)
+        if not merged:  # failed: the file stays exactly as it was
+            outcome = "failed"
+        elif merged == current:  # the model judged the file already covers it
+            outcome = "unchanged"
+        elif _write_memory(current, merged):
+            outcome = "saved"
+        else:
+            outcome = "failed"
+    _mlog("record", raw=raw, outcome=outcome, tokens=list(usage))
+    if outcome == "saved":
+        emit("memory_saved", "")
+    elif outcome == "unchanged":
+        emit("memory_saved", "", {"unchanged": True})
+    else:
+        emit("memory_saved", "", {"failed": True})
+
+
 class LiveSession:
     """One recording: audio chunks in, growing transcript out through emit(kind, text).
 
@@ -240,12 +289,11 @@ class LiveSession:
             if text is None:
                 return
             if self.mode == "memory":
-                # the «حافظه» window's record button: no clean, no intent — the transcript
-                # merges straight in. clean_state off comes FIRST so the card finishes with
-                # its raw text (the app skips the clipboard write for memory cards) while
-                # the merge runs; the «حفظ شد» chip lands when the file write succeeded.
+                # the «حافظه» window's record button: no intent, no card — clean_state off
+                # stays first as the protocol terminator (the app ignores it here), then the
+                # message pass + merge run from the shared helper (memory_retry uses it too).
                 self.emit("clean_state", "off")
-                self._remember(text)
+                _memory_record(self.emit, text)
                 continue
             self.emit("clean_state", "on")
             cleaned, usage = llm_clean.message(text) if self.mode == "message" else llm_clean.clean(text)
@@ -259,37 +307,6 @@ class LiveSession:
             action = parsed.get("action") if parsed else None
             if parsed and action not in (None, "", "none"):
                 self.emit("intent", "", parsed)
-
-    def _remember(self, text: str) -> None:
-        """A memory-mode recording's transcript: merge it into MEMORY_PATH (prompts/memory.md
-        returns the whole rewritten file). The bar's «حفظ شد» goes out only AFTER the file
-        is safely on disk; a failure or a no-change merge emits its own state instead —
-        there is no card anymore to stay silently unchanged. The lock serializes merges:
-        two memory recordings in a row would otherwise race on the same file and silently
-        drop one merge."""
-        with MEMORY_LOCK:
-            current = _read_memory()
-            if current is None:
-                _mlog("record", raw=text, outcome="failed", tokens=[0, 0])
-                self.emit("memory_saved", "", {"failed": True})
-                return
-            merged, usage = llm_clean.memory(current, text)
-            self._count(usage)
-            if not merged:  # failed: the file stays exactly as it was
-                outcome = "failed"
-            elif merged == current:  # the model judged the file already covers it
-                outcome = "unchanged"
-            elif _write_memory(current, merged):
-                outcome = "saved"
-            else:
-                outcome = "failed"
-        _mlog("record", raw=text, outcome=outcome, tokens=list(usage))
-        if outcome == "saved":
-            self.emit("memory_saved", "")
-        elif outcome == "unchanged":
-            self.emit("memory_saved", "", {"unchanged": True})
-        else:
-            self.emit("memory_saved", "", {"failed": True})
 
     def _count(self, usage: tuple[int, int]) -> None:
         _add_tokens(self.emit, usage)  # the total lives at module level, not per session
@@ -470,6 +487,10 @@ async def handler(ws) -> None:
                 continue
             if m.get("type") == "memory_chat":
                 Thread(target=_memory_chat, args=(emit, m), daemon=True).start()
+                continue
+            if m.get("type") == "memory_retry":
+                if m.get("text"):
+                    Thread(target=_memory_record, args=(emit, m["text"]), daemon=True).start()
                 continue
             if m.get("type") != "control":
                 continue

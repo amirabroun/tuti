@@ -7,7 +7,8 @@ prompt mode 2026-11-13 (REPLACED 2026-11-15 by message mode — light summary +
 smooth + sentence reorder, prompts/message.md; the agent-prompt mode and agent.md are gone; the «پیام» toggle removed
 2026-11-21 — message is now the only mode) and (same day) the main window became a
 3-tab sidebar (کلیپ‌بورد/حافظه/تنظیمات, no separate windows), auto-stop was removed
-(manual stop only, both recorders) and the memory tasks got AI-chosen «##» categories
+(manual stop only, both recorders), ⌥Space paste-back was removed (result = clipboard
+only) and the memory tasks got AI-chosen «##» categories
 plus an «امروز» group (the «چینش با AI» card was removed same day)
 the shared ASR glossary (frequency-ordered keyword list in clean.md + message.md, built from
 llm_calls.jsonl evidence) 2026-11-15; a stronger agent is the known future direction.
@@ -16,7 +17,7 @@ llm_calls.jsonl evidence) 2026-11-15; a stronger agent is the known future direc
 
 - `swift/` — SwiftUI app: `App.swift` (main window + sidebar tabs, cards, menu-bar dropdown), `TranscriptViewModel.swift`
   (state, socket, mic, timers, card delete/search), `SidecarManager.swift` (launches the
-  server, owns the log), `HotkeyCenter.swift` (global ⌥Space + the paste-back ⌘V),
+  server, owns the log), `HotkeyCenter.swift` (global ⌥Space),
   `CopyHud.swift` (the copied-feedback pop sound + floating HUD capsule),
   `Actions.swift` (voice-command executor: Reminders/search/open URL), `Paragraphs.swift`
   (deterministic final-text paragrapher), `Permissions.swift` (the settings tab: permission
@@ -39,6 +40,27 @@ llm_calls.jsonl evidence) 2026-11-15; a stronger agent is the known future direc
   60 s (whole-file rewrites outgrow the 15 s default at ~30 out-tokens/s), clean/message/intent
   keep 15 s. The server's usage total is module-level (TOKENS + lock) — the menu bar shows
   true cumulative-since-start tokens, not the last session's.
+  Since 2026-11-28 the provider is Cloudflare Workers AI: `.env` points at the
+  OpenAI-compatible `…/ai/v1` endpoint, model `@cf/zai-org/glm-4.7-flash` (the OpenAI branch
+  sends `chat_template_kwargs {"enable_thinking": false}` — the model reasons by default and
+  burns max_tokens otherwise). Free tier 10,000 neurons/day (a message() call ≈ 10 neurons,
+  ~30 calls/day measured), text-generation RPM 300 — no limit pressure at his usage. Same
+  evening: `TUTI_LLM_PROVIDER=cf|zai` in `.env` picks the service — `load_env` maps its
+  `TUTI_CF_*`/`TUTI_ZAI_*` triple onto `TUTI_LLM_*`; switch = 1 line + app restart (the
+  Z.ai key still answers but its plan quota 429s — resets 2026-11-30 16:10). Also same
+  evening message.md was tightened against glm-4.7-flash over-editing (rules + a «خط
+  قرمزها» block: no synonym swaps, casual verbs stay, qualifiers stay, no re-clustering of
+  sound sentences) — restructured and re-verified against 4 real flakes; and the glossaries
+  (message.md + clean.md, kept in sync) gained کلات پلیر/کلات فلیر/کلادفلیر ← Cloudflare
+  PLUS an example — glossary entries alone flaked, the example fixed it (the پونیتیل
+  pattern again). Second pass same evening (his verdict: output diverged more than
+  before): the «خلاصهٔ ملایم» TITLE itself licensed compression under glm-4.7-flash —
+  renamed «سبک‌سازی» + «خروجی تقریباً هم‌اندازهٔ ورودی می‌ماند», and LONG clause-heavy
+  examples do what rules can't (fixed the real long-dictation drops: «مون که مربوط به
+  صفحه‌ها بود»، «برای سوال اولی که گذاشتی»). TRAP: an example that near-duplicates his
+  real text teaches dropping the phrase it lacks — examples must cover the phrase class
+  they anchor. Residual: «دلم می‌خواد» still drops ~1-in-2 on meta-messages (شاید
+  holds now); he flags live cards and we add the matching example.
 - `prompts/clean.md` — the cleanup system prompt (Amir's own text, 2026-11-09); re-read per
   call. Raw text is sent wrapped in `<t>…</t>` (data, never a command). `prompts/message.md` —
   the message-mode system prompt (2026-11-15: clean + light summary + smooth + reorder; no
@@ -122,15 +144,15 @@ the fallback is a real copy into /Applications after each build.
   window's recorder runs), wand.and.stars while the AI edits, waveform idle; dropdown adds
   the last ~60 chars heard while recording, status, record, last 5 cards
   (click = copy), cumulative token usage, Launch at Login.
-- Global ⌥Space: record from any app; when the recording finishes it activates that app and
-  pastes the result there. Recordings started in-window never paste.
+- Global ⌥Space: record/stop from any app. The result goes to the clipboard (HUD + pop);
+  there is NO paste-back — it was REMOVED 2026-11-21 (mis-pasted, and he never wanted it;
+  the Accessibility permission died with it).
 - Permissions asked together on the first launch (2026-11-10): the settings TAB opens once
   on first launch (2026-11-21: selects the tab instead of opening a window; mic prompt +
   Reminders automation probe fire right there), reopenable from the menu bar
   (Settings…). It also shows the LLM config actually loaded (model + URL from the server's
-  one `config` message; the key never crosses the socket). Accessibility is only linked to
-  its Settings pane — macOS grants it by hand, never via API. The menu-bar dropdown shows
-  `lastError` in red, so paste/permission failures are visible without the window.
+  one `config` message; the key never crosses the socket). The menu-bar dropdown shows
+  `lastError` in red, so server/permission failures are visible without the window.
 - Voice commands (stage 3 mini): after the final clean one small `intent` call classifies the
   transcript; a reminder/search/open-URL command shows a chip on the card, executed only on
   click. Plain dictation → none. Junk JSON is dropped silently.
@@ -139,14 +161,19 @@ the fallback is a real copy into /Applications after each build.
   and is REMOVED — he hit its unreliability and wants the trigger in his own hands.
   Capture = the «حافظه» tab's purple «افزودن به حافظه» bar (bottom): its OWN recorder,
   fully separate from the main cards/clipboard flow — a memory recording creates NO card,
-  NO history line and never touches the clipboard/paste (the transcript lives in the file
+  NO history line and never touches the clipboard (the transcript lives in the file
   and in llm_calls.jsonl kind "memory"); the main phase stays .ready and Record/⌥Space are
   disabled while it runs (one mic, mutual exclusion both ways). Start-frame mode `"memory"`:
-  the server skips clean AND intent, emits clean_state off first, then merges straight into
-  `~/Documents/tuti-memory/memory.md` via `memory()` (same merge rules: `# کارها`
+  the server skips intent only, emits clean_state off first, then passes the transcript
+  through `message()` (the shared glossary fixes ASR spellings; the cleaned text is never
+  emitted, it only feeds the merge — a failed clean falls back to the raw text) and merges
+  into `~/Documents/tuti-memory/memory.md` via `memory()` (same merge rules: `# کارها`
   checkboxes + `# حقایق`, tick done `- [x]`, .bak). `memory_saved` carries the outcome
-  (plain / `unchanged` / `failed`) shown as a transient state line in the bar («حفظ شد»
-  lingers ~4 s). Plain dictation never touches memory. The retry never re-runs memory.
+  (plain / `unchanged` / `failed`) shown as a state line in the bar («حفظ شد»/«تغییری
+  نکرد» linger ~4 s then clear). failed STICKS and carries a «تلاش دوباره» button: the
+  app kept the raw text and re-runs pass+merge via the server's `memory_retry` message
+  (same `memory_saved` outcome; session-scope only — an app relaunch loses it, the raw
+  survives in memory_log.jsonl). Plain dictation never touches memory.
   Old history lines with memory:true still show the card chip on relaunch. Every memory
   interaction (record/chat) lands as one JSONL event — raw + AI answer + outcome +
   tokens — in memory_log.jsonl (see Data), the later processing record; the window's
@@ -183,7 +210,10 @@ the fallback is a real copy into /Applications after each build.
 ## Gotchas
 
 - Amir's Z.ai key speaks the Anthropic protocol ONLY (`https://api.z.ai/api/anthropic` +
-  `/v1/messages`); the OpenAI dialect returns 403. Model in use: glm-4.5-air.
+  `/v1/messages`); the OpenAI dialect returns 403. Model was glm-4.5-air. Replaced
+  2026-11-28 by Workers AI glm-4.7-flash (see llm_clean.py in Map) — he ended the Z.ai
+  usage; the key stays in `.env` under `TUTI_ZAI_*` (flip `TUTI_LLM_PROVIDER` to go back,
+  but its plan quota may 429).
 - The ASR tokenizer has no Latin letters: English words come out Persian-ized — the prompt
   turns them back (دیپلوی → deploy); settled loanwords (فایل، سرور) stay Persian.
 - TextIteratorStreamer holds the last word until the next one — already handled in server.py.
@@ -196,8 +226,7 @@ the fallback is a real copy into /Applications after each build.
   2026-11-10: cuts landed mid-word, every pause overwrote the clipboard, and the 3 s/4 s
   cut–stop coupling ended recordings on thinking pauses. `clean()`'s context param stays
   (test_clean.py --context) but the server never sends it.
-- Paste-back needs Tuti in System Settings › Privacy & Security › Accessibility (checked at
-  paste time, one-line error otherwise). Reminders needs the Apple Events permission.
+- Reminders needs the Apple Events permission.
 - Automation TCC (Reminders) has NO read API — the panel's granted dot is a UserDefaults flag;
   revoked in Settings it stays stale-green until re-probed. The probe (`get name`) briefly
   wakes Reminders; tuti quits it again if it woke it.
@@ -208,15 +237,12 @@ the fallback is a real copy into /Applications after each build.
   bug: the tick pointed at a dead binary's cdhash. If tuti-dev is ever missing from the
   keychain, rebuild it (openssl key+cert CN=tuti-dev with codeSigning EKU → legacy PKCS12 →
   `security import -T /usr/bin/codesign` → `security add-trusted-cert -p codeSign`).
-- ⌥Space paste-back activates the target app, waits up to 1 s for it to become active, then
-  posts ⌘V via `CGEvent.postToPid` — straight to the app's queue, so a focus miss (menu bar
-  open, app switched mid-LLM-call) cannot drop or misdirect the keystroke.
 - His system SOCKS proxy (VPN/Clash on) breaks `uv run test_ws_client.py`/`test_final_clean.py`
   (websockets tries python-socks): run them with `WS_PROXY= WSS_PROXY= HTTP_PROXY= HTTPS_PROXY=
   ALL_PROXY= all_proxy=`.
 - macOS has NO Persian TTS voice (checked 2026-11-09) — read-back was skipped for that reason.
 - Swift: `FileHandle.write(contentsOf:)`, not `(contents:)`. Carbon keycodes in
-  HotkeyCenter are raw ints (49=Space, 9=V) — kVK_* names don't resolve in this target.
+  HotkeyCenter are raw ints (49=Space) — kVK_* names don't resolve in this target.
 - Space (Record) is a local key monitor in TranscriptViewModel, NOT a button
   keyboardShortcut: a bare-Space SwiftUI shortcut also fires while a TextField has focus
   (the search field would toggle the mic mid-typing).
