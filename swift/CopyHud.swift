@@ -4,7 +4,7 @@ import SwiftUI
 /// The "copied" feedback: a soft pop plus a small capsule floating under the menu bar that
 /// fades out after ~3 s. Fired once per finished recording (finishCard), never for card
 /// clicks — those are the user's own action. Borderless, non-activating, click-through:
-/// it can never steal focus from the app a hotkey recording is about to paste into.
+/// it can never steal focus from whatever app the user is working in.
 enum CopyHud {
     /// How long the capsule stays fully visible before fading out — tweak to taste.
     private static let visibleFor: TimeInterval = 3

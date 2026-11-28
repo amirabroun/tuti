@@ -67,12 +67,12 @@ private struct MenuBarContent: View {
         }
         Text(model.statusText)
         if !model.lastError.isEmpty {
-            // paste/permission failures must be visible without opening the window
+            // server/permission failures must be visible without opening the window
             Text(model.lastError).foregroundStyle(.red)
         }
         Text("tokens: \(model.tokensIn.formatted()) in · \(model.tokensOut.formatted()) out")
         Divider()
-        Button(model.phase == .recording ? "Stop" : "Record") { model.uiToggleRecord() }
+        Button(model.phase == .recording ? "Stop" : "Record") { model.toggleRecord() }
             .disabled(model.memoryActive || (model.phase != .ready && model.phase != .recording))
         Divider()
         ForEach(model.cards.filter { $0.isFinal }.suffix(5).reversed()) { card in
@@ -242,7 +242,7 @@ struct ContentView: View {
                 .font(.caption)
             }
 
-            Button(action: model.uiToggleRecord) {
+            Button(action: model.toggleRecord) {
                 Label(model.phase == .recording ? "Stop" : "Record",
                       systemImage: model.phase == .recording ? "stop.circle.fill" : "record.circle")
                     .frame(maxWidth: .infinity)

@@ -32,7 +32,9 @@ _CALLS_URL = os.path.expanduser("~/Library/Application Support/tuti/llm_calls.js
 
 
 def load_env() -> None:
-    """Apply KEY=VALUE lines from the repo's .env; values already in the environment stay."""
+    """Apply KEY=VALUE lines from the repo's .env; values already in the environment stay.
+    TUTI_LLM_PROVIDER=cf|zai then picks the service: its TUTI_<provider>_{BASE_URL,MODEL,API_KEY}
+    become the active TUTI_LLM_* triple — switching services is one .env line + an app restart."""
     try:
         with open(os.path.join(_HERE, ".env")) as f:
             lines = f.readlines()
@@ -43,6 +45,11 @@ def load_env() -> None:
         if line and not line.startswith("#") and "=" in line:
             key, _, value = line.partition("=")
             os.environ.setdefault(key.strip(), value.strip().strip("'").strip('"'))
+    provider = os.environ.get("TUTI_LLM_PROVIDER", "").strip().upper()
+    for key in ("BASE_URL", "MODEL", "API_KEY"):
+        val = os.environ.get(f"TUTI_{provider}_{key}")
+        if val:
+            os.environ["TUTI_LLM_" + key] = val
 
 
 def configured() -> bool:
@@ -80,6 +87,8 @@ def _request(base: str, model: str, key: str, system: str, text: str,
         url = base if base.endswith("/chat/completions") else base.rstrip("/") + "/chat/completions"
         body = {"model": model, "temperature": 0, "max_tokens": max_tokens,
                 "messages": [{"role": "system", "content": system}] + messages}
+        if "ai/v1" in base:  # Workers AI GLM: reasoning on by default burns max_tokens — turn it off
+            body["chat_template_kwargs"] = {"enable_thinking": False}
         headers = {"Authorization": f"Bearer {key}"}
     return urllib.request.Request(url, data=json.dumps(body).encode(), method="POST",
                                   headers={"Content-Type": "application/json", **headers})

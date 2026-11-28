@@ -258,7 +258,7 @@ struct MemoryPanelView: View {
     }
 
     /// The «افزودن به حافظه» bar: the memory window's own recorder, separate from the
-    /// main window's cards/clipboard flow — nothing is copied or pasted and no card is
+    /// main window's cards/clipboard flow — nothing is copied and no card is
     /// created; stopping merges the transcript straight into the memory file (the list
     /// updates live). Purple + brain, deliberately nothing like the main window's Record.
     private var recordBar: some View {
@@ -290,7 +290,8 @@ struct MemoryPanelView: View {
         }
     }
 
-    /// The merge outcome of the last memory recording, until it clears itself.
+    /// The merge outcome of the last memory recording: saved/unchanged clear themselves;
+    /// failed sticks with a «تلاش دوباره» that re-runs the merge on the kept raw text.
     @ViewBuilder
     private var saveStateLine: some View {
         switch model.memorySave {
@@ -307,8 +308,18 @@ struct MemoryPanelView: View {
         case .unchanged:
             Text("تغییری نکرد").font(.caption).foregroundStyle(.secondary)
         case .failed:
-            Label("ذخیره نشد", systemImage: "exclamationmark.triangle.fill")
-                .font(.caption).foregroundStyle(.red)
+            HStack(spacing: 6) {
+                Label("ذخیره نشد", systemImage: "exclamationmark.triangle.fill")
+                    .font(.caption).foregroundStyle(.red)
+                if model.memoryRetryText != nil {
+                    Button { model.retryMemory() } label: {
+                        Label("تلاش دوباره", systemImage: "arrow.clockwise")
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.mini)
+                    .help("اجرای دوبارهٔ ذخیره در حافظه")
+                }
+            }
         }
     }
 
